@@ -1,0 +1,282 @@
+services:
+  # 1. Sanctiva Dashboard UI & Request API
+  sanctiva-portal:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: sanctiva-portal
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      - SANCTIVA_WORKSPACES_ROOT=/workspaces
+      - NODE_ENV=production
+      - DATABASE_URL=postgresql://sanctiva:${SANCTIVA_DB_PASSWORD:?Set SANCTIVA_DB_PASSWORD}@sanctiva-db:5432/sanctiva
+      - INFERENCE_PROVIDER=llama.cpp
+      - LLAMA_CPP_BASE_URL=http://sanctiva-brain:8080
+      - INFERENCE_REQUEST_TIMEOUT_MS=120000
+      - INFERENCE_READINESS_TIMEOUT_MS=3000
+      - INFERENCE_MAX_QUEUE_SIZE=4
+      - INFERENCE_QUEUE_TIMEOUT_MS=30000
+      - SANCTIVA_MODELS_PATH=/models
+      - SANCTIVA_DOCUMENTS_PATH=/documents
+      - QDRANT_BASE_URL=http://sanctiva-knowledge:6333
+      - QDRANT_COLLECTION_NAME=sanctiva_documents
+      - EMBEDDING_BASE_URL=http://sanctiva-embeddings:8081
+      - EMBEDDING_MODEL_ID=nomic-embed-text-v1.5
+      - EMBEDDING_DIMENSIONS=768
+      - DOCUMENT_MAX_FILE_BYTES=15728640
+      - DOCUMENT_WORKER_MAX_CHUNKS=250
+      - DOCUMENT_WORKER_POLL_INTERVAL_MS=1500
+      - AUTH_MODE=${AUTH_MODE:-oidc}
+      - ALLOW_DEV_AUTH=${ALLOW_DEV_AUTH:-false}
+      - SESSION_TTL_SECONDS=${SESSION_TTL_SECONDS:-28800}
+      - SESSION_SECRET=${SESSION_SECRET:-}
+      - OIDC_ISSUER_URL=${OIDC_ISSUER_URL:-}
+      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-}
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
+      - OIDC_REDIRECT_URI=${OIDC_REDIRECT_URI:-http://127.0.0.1:3000/api/auth/oidc/callback}
+      - OIDC_SCOPES=${OIDC_SCOPES:-openid profile email}
+      - OIDC_GROUPS_CLAIM=${OIDC_GROUPS_CLAIM:-groups}
+      - OIDC_ROLE_CLAIM=${OIDC_ROLE_CLAIM:-roles}
+      - OIDC_DEPARTMENT_CLAIM=${OIDC_DEPARTMENT_CLAIM:-department}
+      - OIDC_ADMIN_GROUP=${OIDC_ADMIN_GROUP:-sanctiva-admins}
+      - OIDC_ADMIN_ROLE=${OIDC_ADMIN_ROLE:-admin}
+      - COORDINATION_MAX_CONCURRENT_SUBTASKS=2
+      - COORDINATION_MAX_SUBTASKS=5
+      - CONTROLLED_WEBHOOK_ALLOWLIST=${CONTROLLED_WEBHOOK_ALLOWLIST:-}
+      - SANCTIVA_PUBLIC_URL=${SANCTIVA_PUBLIC_URL:-}
+      - COOKIE_SECURE=${COOKIE_SECURE:-false}
+      - LOG_RETENTION_AUDIT_DAYS=${LOG_RETENTION_AUDIT_DAYS:-90}
+      - LOG_RETENTION_TELEMETRY_DAYS=${LOG_RETENTION_TELEMETRY_DAYS:-30}
+      - SANCTIVA_BACKUPS_PATH=/backups
+    volumes:
+      - sanctiva_workspaces:/workspaces
+      - ./models:/models:ro
+      - ./config:/app/config:ro
+      - ./documents:/documents
+      - ./backups:/backups
+    depends_on:
+      sanctiva-migrate:
+        condition: service_completed_successfully
+      sanctiva-db:
+        condition: service_healthy
+      sanctiva-brain:
+        condition: service_healthy
+      sanctiva-knowledge:
+        condition: service_healthy
+      sanctiva-embeddings:
+        condition: service_healthy
+    networks:
+      - sanctiva-net
+
+  sanctiva-migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["npm", "run", "db:migrate"]
+    environment:
+      - DATABASE_URL=postgresql://sanctiva:${SANCTIVA_DB_PASSWORD:?Set SANCTIVA_DB_PASSWORD}@sanctiva-db:5432/sanctiva
+    depends_on:
+      sanctiva-db:
+        condition: service_healthy
+    networks:
+      - sanctiva-net
+
+  # 2. Local PostgreSQL Persistence (private to sanctiva-net)
+  sanctiva-db:
+    image: postgres:17-alpine
+    container_name: sanctiva-db
+    restart: unless-stopped
+    expose:
+      - "5432"
+    environment:
+      - POSTGRES_USER=sanctiva
+      - POSTGRES_PASSWORD=${SANCTIVA_DB_PASSWORD:?Set SANCTIVA_DB_PASSWORD}
+      - POSTGRES_DB=sanctiva
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sanctiva -d sanctiva"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - sanctiva-net
+
+  # 3. Sanctiva Native Brain (llama.cpp OpenAI-compatible server on private network)
+  sanctiva-brain:
+    image: ghcr.io/ggerganov/llama.cpp:server
+    container_name: sanctiva-brain
+    restart: unless-stopped
+    expose:
+      - "8080"
+    volumes:
+      - ./models:/models:ro
+    command: >
+      --model /models/ibm-granite-4.1-8b.gguf
+      --alias ibm-granite-4.1-8b
+      --host 0.0.0.0
+      --port 8080
+      --ctx-size 4096
+      --n-predict 2048
+      --n-gpu-layers 99
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - sanctiva-net
+
+  # 4. Sanctiva Knowledge & Vector Engine (Qdrant on private network, telemetry disabled)
+  sanctiva-knowledge:
+    image: qdrant/qdrant:latest
+    container_name: sanctiva-knowledge
+    restart: unless-stopped
+    expose:
+      - "6333"
+      - "6334"
+    environment:
+      - QDRANT__TELEMETRY_DISABLED=true
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:6333/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - sanctiva-net
+
+  # 5. Sanctiva Local Embedding Engine (CPU-only nomic-embed-text-v1.5 so 100% VRAM stays free for chat)
+  sanctiva-embeddings:
+    image: ghcr.io/ggerganov/llama.cpp:server
+    container_name: sanctiva-embeddings
+    restart: unless-stopped
+    expose:
+      - "8081"
+    volumes:
+      - ./models:/models:ro
+    command: >
+      --model /models/embeddings/nomic-embed-text-v1.5.Q8_0.gguf
+      --alias nomic-embed-text-v1.5
+      --host 0.0.0.0
+      --port 8081
+      --embeddings
+      --pooling mean
+      --ctx-size 2048
+      --n-gpu-layers 0
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8081/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - sanctiva-net
+
+  # 6. Durable Document Ingestion Worker (PostgreSQL-backed queue, 1 job at a time)
+  sanctiva-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: sanctiva-worker
+    restart: unless-stopped
+    command: ["npm", "run", "worker:documents"]
+    environment:
+      - NODE_ENV=production
+      - AUTH_MODE=${AUTH_MODE:-oidc}
+      - ALLOW_DEV_AUTH=false
+      - SESSION_SECRET=${SESSION_SECRET:?Set SESSION_SECRET}
+      - OIDC_ISSUER_URL=${OIDC_ISSUER_URL:?Set OIDC_ISSUER_URL}
+      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:?Set OIDC_CLIENT_ID}
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:?Set OIDC_CLIENT_SECRET}
+      - OIDC_REDIRECT_URI=${OIDC_REDIRECT_URI:?Set OIDC_REDIRECT_URI}
+      - DATABASE_URL=postgresql://sanctiva:${SANCTIVA_DB_PASSWORD:?Set SANCTIVA_DB_PASSWORD}@sanctiva-db:5432/sanctiva
+      - SANCTIVA_DOCUMENTS_PATH=/documents
+      - QDRANT_BASE_URL=http://sanctiva-knowledge:6333
+      - QDRANT_COLLECTION_NAME=sanctiva_documents
+      - EMBEDDING_BASE_URL=http://sanctiva-embeddings:8081
+      - EMBEDDING_MODEL_ID=nomic-embed-text-v1.5
+      - EMBEDDING_DIMENSIONS=768
+      - DOCUMENT_MAX_FILE_BYTES=15728640
+      - DOCUMENT_WORKER_MAX_CHUNKS=250
+      - DOCUMENT_WORKER_POLL_INTERVAL_MS=1500
+    volumes:
+      - ./documents:/documents
+      - ./config:/app/config:ro
+    depends_on:
+      sanctiva-migrate:
+        condition: service_completed_successfully
+      sanctiva-db:
+        condition: service_healthy
+      sanctiva-knowledge:
+        condition: service_healthy
+      sanctiva-embeddings:
+        condition: service_healthy
+    networks:
+      - sanctiva-net
+
+  # 7. Durable Agent Execution Worker (PostgreSQL-backed task queue, 1 task at a time)
+  sanctiva-agent-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: sanctiva-agent-worker
+    restart: unless-stopped
+    command: ["npm", "run", "worker:agents"]
+    environment:
+      - SANCTIVA_WORKSPACES_ROOT=/workspaces
+      - NODE_ENV=production
+      - AUTH_MODE=${AUTH_MODE:-oidc}
+      - ALLOW_DEV_AUTH=false
+      - SESSION_SECRET=${SESSION_SECRET:?Set SESSION_SECRET}
+      - OIDC_ISSUER_URL=${OIDC_ISSUER_URL:?Set OIDC_ISSUER_URL}
+      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:?Set OIDC_CLIENT_ID}
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:?Set OIDC_CLIENT_SECRET}
+      - OIDC_REDIRECT_URI=${OIDC_REDIRECT_URI:?Set OIDC_REDIRECT_URI}
+      - DATABASE_URL=postgresql://sanctiva:${SANCTIVA_DB_PASSWORD:?Set SANCTIVA_DB_PASSWORD}@sanctiva-db:5432/sanctiva
+      - INFERENCE_PROVIDER=llama.cpp
+      - LLAMA_CPP_BASE_URL=http://sanctiva-brain:8080
+      - QDRANT_BASE_URL=http://sanctiva-knowledge:6333
+      - QDRANT_COLLECTION_NAME=sanctiva_documents
+      - EMBEDDING_BASE_URL=http://sanctiva-embeddings:8081
+      - EMBEDDING_MODEL_ID=nomic-embed-text-v1.5
+      - EMBEDDING_DIMENSIONS=768
+      - AGENT_WORKER_POLL_INTERVAL_MS=1500
+      - AGENT_WORKER_LEASE_SECONDS=45
+      - AGENT_WORKER_MAX_ATTEMPTS=3
+      - COORDINATION_MAX_CONCURRENT_SUBTASKS=2
+      - COORDINATION_MAX_SUBTASKS=5
+    volumes:
+      - ./models:/models:ro
+      - sanctiva_workspaces:/workspaces
+      - ./documents:/documents
+      - ./config:/app/config:ro
+    depends_on:
+      sanctiva-migrate:
+        condition: service_completed_successfully
+      sanctiva-db:
+        condition: service_healthy
+      sanctiva-brain:
+        condition: service_healthy
+      sanctiva-knowledge:
+        condition: service_healthy
+      sanctiva-embeddings:
+        condition: service_healthy
+    networks:
+      - sanctiva-net
+
+networks:
+  sanctiva-net:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  qdrant_data:
+  sanctiva_workspaces:
+

@@ -1,0 +1,23 @@
+# Example Internal TLS Reverse Proxy Configuration (Caddy)
+# Bind sanctiva-portal to 127.0.0.1:3000 inside the internal network and terminate TLS here.
+
+sanctiva.company.internal {
+  # Use internal enterprise CA or ACME internal DNS/PKI certificate
+  tls internal
+
+  # Restrict inbound access to internal corporate CIDR ranges
+  @external not remote_ip 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.1/32
+  respond @external "Forbidden" 403
+
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "strict-origin-when-cross-origin"
+  }
+
+  reverse_proxy 127.0.0.1:3000 {
+    header_up X-Forwarded-Proto https
+    header_up X-Forwarded-Host {host}
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "id": "nomic-embed-text-v1.5",
+  "name": "Nomic Embed Text v1.5 (Q8_0)",
+  "filename": "nomic-embed-text-v1.5.Q8_0.gguf",
+  "relativePath": "embeddings/nomic-embed-text-v1.5.Q8_0.gguf",
+  "source": "nomic-ai/nomic-embed-text-v1.5-GGUF",
+  "license": "Apache-2.0",
+  "architecture": "nomic-bert",
+  "quantization": "Q8_0",
+  "dimensions": 768,
+  "contextLength": 2048,
+  "pooling": "mean",
+  "documentPrefix": "search_document: ",
+  "queryPrefix": "search_query: ",
+  "hardwarePlacement": "CPU-only (--n-gpu-layers 0) on 127.0.0.1:8081 so 100% of RTX 3060 12GB VRAM stays reserved for the primary chat model without model swapping."
+}

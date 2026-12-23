@@ -1,0 +1,38 @@
+# Exclude VCS, dependencies, and local artifacts from Docker context
+/.git
+/.gitignore
+/node_modules
+/.next
+/out
+/build
+/dist
+/.tools
+
+# Exclude root ZIP archive and all archive files
+/dsh-superagent-prototype-main.zip
+*.zip
+
+# Exclude local model weights (mounted via volume at runtime)
+/models
+*.gguf
+*.bin
+*.safetensors
+
+# Exclude secrets, uploaded documents, and logs
+.env
+.env.*
+!.env.example
+/uploads
+/documents
+/qdrant_data
+/storage
+/snapshots
+/data
+/backups
+/workspaces
+/.live-test
+/.verification-run
+*.log
+*.tsbuildinfo
+.DS_Store
+Thumbs.db

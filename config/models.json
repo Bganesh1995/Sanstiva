@@ -1,0 +1,12 @@
+{
+  "vaultPath": "models",
+  "defaultModel": "ibm-granite-4.1-8b",
+  "models": [
+    {
+      "id": "ibm-granite-4.1-8b",
+      "name": "IBM Granite 4.1 (8B)",
+      "filename": "ibm-granite-4.1-8b.gguf",
+      "configuredContextLimit": 4096
+    }
+  ]
+}
